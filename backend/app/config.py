@@ -40,6 +40,7 @@ class BolnaSettings(BaseSettings):
     
     
     bolna_agent_id: str | None = None
+    bolna_from_phone_number: str | None = None
     bolna_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     bolna_finalizing_timeout_seconds: int = Field(default=900, ge=60, le=86400)
     bolna_webhook_secret: SecretStr | None = None
@@ -58,7 +59,7 @@ class BolnaSettings(BaseSettings):
         value = str(value).strip()
         return SecretStr(value) if value else None
 
-    @field_validator("bolna_agent_id", mode="before")
+    @field_validator("bolna_agent_id", "bolna_from_phone_number", mode="before")
     @classmethod
     def normalize_bolna_agent_id(cls, value):
         if value is None:
@@ -78,8 +79,8 @@ class BolnaSettings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_bolna_configuration(self):
-        if self.bolna_calls_enabled and (self.bolna_api_key is None or self.bolna_agent_id is None):
-            raise ValueError("BOLNA_API_KEY and BOLNA_AGENT_ID are required when BOLNA_CALLS_ENABLED is true.")
+        if self.bolna_calls_enabled and self.bolna_api_key is None:
+            raise ValueError("BOLNA_API_KEY is required when BOLNA_CALLS_ENABLED is true.")
         return self
 
 

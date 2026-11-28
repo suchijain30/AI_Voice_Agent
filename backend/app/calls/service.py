@@ -133,6 +133,7 @@ class CallLifecycleService:
         *,
         screening_session_id: UUID | None = None,
         agent_configuration: RecruitmentAgentConfiguration | None = None,
+        from_phone_number: str | None = None,
     ) -> tuple[Call, bool]:
         if not self.enabled:
             raise CallExecutionDisabled("Mock call execution is disabled.")
@@ -218,6 +219,7 @@ class CallLifecycleService:
             job_title=candidate.job_title,
             job_description=candidate.job_description,
             agent_configuration=agent_configuration,
+            from_phone_number=from_phone_number,
         )
         try:
             provider_call_id = self.provider.start_call(request)

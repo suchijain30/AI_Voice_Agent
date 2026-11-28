@@ -2,6 +2,7 @@
 
 import json
 import hashlib
+import logging
 import re
 from collections.abc import Mapping
 from datetime import datetime
@@ -25,6 +26,7 @@ from app.recruitment_agent.schemas import RecruitmentAgentConfiguration
 
 BOLNA_CALL_URL = "https://api.bolna.ai/call"
 BOLNA_EXECUTION_URL = "https://api.bolna.ai/executions/{}"
+logger = logging.getLogger(__name__)
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
 
 _BOLNA_STATUS_MAP = {
@@ -139,7 +141,8 @@ class BolnaAdapter:
     def from_settings(cls, settings: BolnaSettings, *, client: httpx.Client | None = None) -> "BolnaAdapter":
         if not settings.bolna_calls_enabled:
             raise ProviderDisabled("Bolna adapter is disabled by configuration.")
-        assert settings.bolna_api_key is not None and settings.bolna_agent_id is not None
+        if settings.bolna_api_key is None or not settings.bolna_agent_id:
+            raise ProviderDisabled("BOLNA_API_KEY and an active Bolna agent ID are required.")
         return cls(
             api_key=settings.bolna_api_key,
             agent_id=settings.bolna_agent_id,
@@ -163,6 +166,8 @@ class BolnaAdapter:
             "agent_id": self._agent_id,
             "recipient_phone_number": request.recipient_phone_number,
         }
+        if request.from_phone_number:
+            payload["from_phone_number"] = request.from_phone_number
         if request.agent_configuration is not None:
             try:
                 configuration = RecruitmentAgentConfiguration.model_validate(
@@ -210,18 +215,48 @@ class BolnaAdapter:
             )
         return execution_id
 
-    @staticmethod
-    def _raise_create_error(response: httpx.Response) -> None:
+    def _raise_create_error(self, response: httpx.Response) -> None:
         if 200 <= response.status_code < 300:
             return
         if response.status_code in {400, 401, 422}:
             if response.status_code == 401:
                 raise ProviderRejectedCall("Bolna authentication failed.")
-            raise ProviderRejectedCall(f"Bolna rejected the call request (HTTP {response.status_code}).")
+            detail = self._extract_error_detail(response)
+            logger.warning("Bolna call request rejected (HTTP %s): %s", response.status_code, detail)
+            message = f"Bolna rejected the call request (HTTP {response.status_code})"
+            if detail:
+                message = f"{message}: {detail}"
+            else:
+                message = f"{message}."
+            raise ProviderRejectedCall(message)
         # No automatic resend: provider acceptance may be uncertain.
         raise AmbiguousProviderOutcome(
             f"Bolna call creation returned HTTP {response.status_code}; reconciliation is required."
         )
+
+    def _extract_error_detail(self, response: httpx.Response) -> str | None:
+        secret = self._api_key.get_secret_value()
+        raw_detail: str | None = None
+        try:
+            body = response.json()
+            if isinstance(body, dict):
+                for key in ("detail", "message", "error", "errors"):
+                    if key in body and body[key] is not None:
+                        val = body[key]
+                        raw_detail = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+                        break
+                if raw_detail is None:
+                    raw_detail = json.dumps(body, ensure_ascii=False)
+            elif body is not None:
+                raw_detail = str(body)
+        except (ValueError, TypeError):
+            text = (response.text or "").strip()
+            if text:
+                raw_detail = text
+        if not raw_detail:
+            return None
+        sanitized = raw_detail.replace(secret, "[REDACTED]") if secret else raw_detail
+        return sanitized[:500]
 
     def get_execution(self, execution_id: str) -> BolnaExecution:
         if not self._enabled:

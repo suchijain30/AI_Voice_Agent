@@ -152,6 +152,8 @@ class ScreeningEvaluationRead(ScreeningEvaluationInput):
     session_id: UUID
     candidate_name: str
     job_title: str
+    call_status: str = ""
+    brd_result: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 

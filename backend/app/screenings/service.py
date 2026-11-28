@@ -204,7 +204,8 @@ class ScreeningService:
         evaluation.evaluation_data = payload.model_dump(mode="json")
         self._commit("Could not save screening evaluation.")
         self.db.refresh(evaluation)
-        return self._evaluation_read(evaluation, candidate)
+        call = self.db.get(Call, session.call_id) if session.call_id else None
+        return self._evaluation_read(evaluation, candidate, session=session, call=call)
 
     def get_evaluation(self, session_id: UUID) -> ScreeningEvaluationRead:
         session = self._get_session_model(session_id)
@@ -214,7 +215,8 @@ class ScreeningService:
         if evaluation is None:
             raise ScreeningEvaluationUnavailable("Screening evaluation has not been created.")
         candidate = self.db.get(Candidate, session.candidate_id)
-        return self._evaluation_read(evaluation, candidate)
+        call = self.db.get(Call, session.call_id) if session.call_id else None
+        return self._evaluation_read(evaluation, candidate, session=session, call=call)
 
     def _get_session_model(self, session_id: UUID) -> ScreeningSession:
         session = self.db.get(ScreeningSession, session_id)
@@ -241,14 +243,48 @@ class ScreeningService:
         )
 
     @staticmethod
-    def _evaluation_read(evaluation: ScreeningEvaluation, candidate: Candidate) -> ScreeningEvaluationRead:
+    def _evaluation_read(
+        evaluation: ScreeningEvaluation,
+        candidate: Candidate,
+        *,
+        session: ScreeningSession | None = None,
+        call: Call | None = None,
+    ) -> ScreeningEvaluationRead:
         validated_data = ScreeningEvaluationInput.model_validate(evaluation.evaluation_data)
+        resolved_call_status = call.status if call is not None else (session.status if session is not None else "")
+
+        def _json_num(val: float | None) -> int | float | None:
+            if val is None:
+                return None
+            return int(val) if float(val).is_integer() else val
+
+        brd_result = {
+            "candidate_name": candidate.full_name,
+            "job_title": candidate.job_title,
+            "call_status": resolved_call_status,
+            "total_experience": _json_num(validated_data.total_experience_years),
+            "relevant_experience": _json_num(validated_data.relevant_experience_years),
+            "current_salary": validated_data.current_compensation,
+            "expected_salary": validated_data.expected_compensation,
+            "notice_period": validated_data.notice_period or "",
+            "location": validated_data.location or "",
+            "skills": validated_data.skills,
+            "interest_level": validated_data.interest_level,
+            "interview_availability": validated_data.interview_availability or "",
+            "missing_information": validated_data.missing_information,
+            "screening_summary": validated_data.screening_summary,
+            "recommendation": validated_data.advisory_recommendation,
+            "recommendation_reason": validated_data.recommendation_reason,
+            "next_action": validated_data.suggested_next_action,
+        }
         return ScreeningEvaluationRead(
             **validated_data.model_dump(),
             id=evaluation.id,
             session_id=evaluation.session_id,
             candidate_name=candidate.full_name,
             job_title=candidate.job_title,
+            call_status=resolved_call_status,
+            brd_result=brd_result,
             created_at=evaluation.created_at,
             updated_at=evaluation.updated_at,
         )

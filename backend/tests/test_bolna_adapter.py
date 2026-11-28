@@ -246,7 +246,7 @@ def test_unknown_or_undocumented_status_is_rejected(provider_status):
 def test_bolna_configuration_is_validated_and_secret_is_redacted():
     with pytest.raises(ValidationError) as error:
         BolnaSettings(bolna_calls_enabled=True, _env_file=None)
-    assert "BOLNA_API_KEY and BOLNA_AGENT_ID are required" in str(error.value)
+    assert "BOLNA_API_KEY is required when BOLNA_CALLS_ENABLED is true" in str(error.value)
 
     settings = configured_settings()
     assert TEST_API_KEY not in repr(settings)

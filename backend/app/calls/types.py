@@ -41,6 +41,7 @@ class ProviderCallRequest:
     job_description: str
     # Provider-neutral M8 context, consumed only by adapters that support it.
     agent_configuration: object | None = None
+    from_phone_number: str | None = None
 
 
 @dataclass(frozen=True)

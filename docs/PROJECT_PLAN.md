@@ -120,21 +120,21 @@ Live accounts/credentials, paid use, third-party data transfer, public callback 
 Acceptance: compare both shortlisted providers under the approved test plan and record evidence, limitations, and uncertainty. Final provider selection remains an owner decision.
 
 ## Phase 4 — Transcript and evaluation
-**Status: Not started.**
-- Retrieve and persist transcript
-- Extract structured candidate fields
+**Status: Implemented for retrieved Bolna results (deterministic extraction & advisory evaluation); live call validation pending.**
+- Retrieve and persist transcript (via `bolna-sync`)
+- Extract structured candidate fields (`ScreeningResultProcessor` maps `provider_extracted_data` to `ScreeningAnswer`s)
 - Mark missing information
-- Distinguish candidate-stated facts from inference
-- Generate concise summary and advisory recommendation
+- Distinguish candidate-stated facts (`explicit`) from `inferred` values
+- Generate concise summary and advisory recommendation (`ScreeningEvaluation`)
 
 Acceptance: completed test call produces validated JSON and summary.
 
 ## Phase 5 — Results dashboard
-**Status: Not started.**
-- Candidate list/status
-- Candidate details
-- Call status/duration
-- Extracted profile and summary
+**Status: Implemented (Recruiter Workflow & Screening Results Dashboard in React + MUI).**
+- Candidate list/search and intake
+- Candidate details & screening session management
+- Call status/duration & manual Bolna sync controls
+- Extracted profile, provenance chips, missing questions, and advisory summary/recommendation
 - Transcript display
 
 Acceptance: user can inspect the results of a screening call in the UI.

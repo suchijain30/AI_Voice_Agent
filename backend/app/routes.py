@@ -1,12 +1,12 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Candidate
+from app.models import Call, Candidate, ScreeningSession
 from app.normalization import normalize_job_title, normalize_phone_number
 from app.schemas import CandidateCreate, CandidateRead
 
@@ -79,3 +79,32 @@ def get_candidate(candidate_id: UUID, db: Session = Depends(get_db)) -> Candidat
     if candidate is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate not found.")
     return candidate
+
+
+@router.delete("/{candidate_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_candidate(candidate_id: UUID, db: Session = Depends(get_db)) -> Response:
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate not found.")
+    try:
+        sessions = list(
+            db.scalars(select(ScreeningSession).where(ScreeningSession.candidate_id == candidate_id)).all()
+        )
+        for session in sessions:
+            db.delete(session)
+        db.flush()
+
+        calls = list(db.scalars(select(Call).where(Call.candidate_id == candidate_id)).all())
+        for call in calls:
+            db.delete(call)
+        db.flush()
+
+        db.delete(candidate)
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Candidate deletion failed.",
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

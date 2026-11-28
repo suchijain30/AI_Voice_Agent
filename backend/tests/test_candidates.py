@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from alembic.migration import MigrationContext
@@ -269,3 +269,97 @@ def test_years_of_experience_validation(client):
 def test_candidate_not_found_and_invalid_id(client):
     assert client.get(f"/api/candidates/{uuid4()}").status_code == 404
     assert client.get("/api/candidates/not-a-uuid").status_code == 422
+    assert client.delete(f"/api/candidates/{uuid4()}").status_code == 404
+
+
+def test_delete_candidate_cascades_owned_records_and_preserves_others(client):
+    from sqlalchemy.orm import sessionmaker
+    import app.main as main_module
+    from app.models import (
+        Call,
+        CallEvent,
+        ScreeningAnswer,
+        ScreeningConversation,
+        ScreeningConversationTurn,
+        ScreeningEvaluation,
+        ScreeningSession,
+    )
+
+    first = client.post("/api/candidates", json=valid_candidate(phone_number="+91 98765 00001")).json()
+    other = client.post("/api/candidates", json=valid_candidate(phone_number="+91 98765 00002")).json()
+
+    first_sess = client.post("/api/screening-sessions", json={"candidate_id": first["id"]}).json()
+    other_sess = client.post("/api/screening-sessions", json={"candidate_id": other["id"]}).json()
+
+    # Populate owned records on first candidate: call, call_event, answer, evaluation, conversation + turn
+    db_factory = sessionmaker(bind=main_module.engine, autoflush=False, expire_on_commit=False)
+    with db_factory() as db:
+        call = Call(
+            candidate_id=UUID(first["id"]),
+            provider="mock",
+            provider_call_id="mock-del-1",
+            idempotency_key="del-test-call-1",
+            status="completed",
+        )
+        db.add(call)
+        db.flush()
+        db.add(
+            CallEvent(
+                call_id=call.id,
+                provider="mock",
+                provider_event_id="evt-del-1",
+                event_type="call.completed",
+                status="completed",
+            )
+        )
+        sess = db.get(ScreeningSession, UUID(first_sess["id"]))
+        sess.call_id = call.id
+        sess.provider_transcript = "Synthetic transcript"
+        sess.provider_summary = "Synthetic summary"
+        sess.provider_extracted_data = {"notice_period": "30 days"}
+        db.add(
+            ScreeningAnswer(
+                session_id=sess.id,
+                question_key="notice_period",
+                original_response="30 days",
+                information_source="explicit",
+                is_missing=False,
+            )
+        )
+        db.add(
+            ScreeningEvaluation(
+                session_id=sess.id,
+                evaluation_data={"screening_summary": "Summary", "advisory_recommendation": "no_recommendation", "recommendation_reason": "Test", "suggested_next_action": "Test"},
+            )
+        )
+        conv = ScreeningConversation(screening_session_id=sess.id, state="completed")
+        db.add(conv)
+        db.flush()
+        db.add(
+            ScreeningConversationTurn(
+                conversation_id=conv.id,
+                turn_number=1,
+                speaker="agent",
+                message_text="Hello",
+                turn_type="question",
+            )
+        )
+        db.commit()
+
+    # Delete first candidate
+    deleted = client.delete(f"/api/candidates/{first['id']}")
+    assert deleted.status_code == 204
+    assert client.get(f"/api/candidates/{first['id']}").status_code == 404
+    assert client.get(f"/api/screening-sessions/{first_sess['id']}").status_code == 404
+
+    with db_factory() as db:
+        assert db.query(Call).filter(Call.candidate_id == UUID(first["id"])).count() == 0
+        assert db.query(CallEvent).count() == 0
+        assert db.query(ScreeningAnswer).filter(ScreeningAnswer.session_id == UUID(first_sess["id"])).count() == 0
+        assert db.query(ScreeningEvaluation).filter(ScreeningEvaluation.session_id == UUID(first_sess["id"])).count() == 0
+        assert db.query(ScreeningConversation).filter(ScreeningConversation.screening_session_id == UUID(first_sess["id"])).count() == 0
+        assert db.query(ScreeningConversationTurn).count() == 0
+
+    # Other candidate and their screening session remain untouched
+    assert client.get(f"/api/candidates/{other['id']}").status_code == 200
+    assert client.get(f"/api/screening-sessions/{other_sess['id']}").status_code == 200

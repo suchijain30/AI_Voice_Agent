@@ -299,3 +299,46 @@
 - Resolve India carrier route, number/KYC, A2P/recruitment-call classification, consent, retention, cost, and security requirements.
 - Confirm webhook authentication/delivery details before adding an HTTP ingress route.
 - Review/apply migration `0007_bolna_finalization` only through the normal owner-approved database migration process.
+
+## Phase 3 Milestone 9C - Verification and PostgreSQL concurrency hardening - 2026-11-27
+**Status:** Complete and verified.
+
+### Implemented & Fixed
+- Configured writable repository-local pytest temp/cache paths in `backend/pytest.ini` (`.pytest_tmp/basetemp` and `.pytest_tmp/cache`) to resolve Windows `[WinError 5]` permission errors.
+- Updated `backend/tests/test_postgres_integration.py` to validate `uq_calls_one_bolna_per_candidate` via PostgreSQL catalog metadata (`pg_index`, `pg_class`, `pg_attribute`, `pg_get_expr`), tighten candidate duplicate precheck SQL matching, clear `provider_*` columns with SQL `NULL` before safe downgrade checks, and drop empty `alembic_version` after `downgrade("base")`.
+- Moved `self.db.flush()` inside `try ... except IntegrityError` in `CallLifecycleService.create_call` (`backend/app/calls/service.py`) so concurrent call-creation races are caught and handled as idempotent replays or `409 Conflict` rather than unhandled `IntegrityError`.
+
+### Validation
+- PostgreSQL integration test (`pytest -v -m postgres` against local `hr_voice_poc_test` only): **1 passed** (migration preflight, `0007_bolna_finalization` upgrade/downgrade guards, candidate concurrency `[201, 409]`, same-session call concurrency `[201, 200, 200, 200]`, cross-session Bolna uniqueness `[201, 409, 409, 409]`, concurrent `bolna-sync` `[200, 200]`).
+- Full backend suite: **173 passed, 0 skipped, 0 failed** (14 warnings). `hr_voice_poc`, `recruitment_test`, and `knowledge_nexus_db` remained untouched.
+
+## Milestone M10 - Recruiter workflow, extraction pipeline, and screening results dashboard - 2026-11-27
+**Status:** Implemented (local/offline; `BOLNA_CALLS_ENABLED` remains `false`).
+
+### Implemented
+- Added `ScreeningResultProcessor` (`backend/app/screenings/extraction.py`) to deterministically convert retrieved Bolna `provider_transcript`, `provider_summary`, and `provider_extracted_data` into `ScreeningAnswer` records (preserving explicit vs inferred provenance without fabricating missing values) and an advisory `ScreeningEvaluation`, updating session status (`completed` / `incomplete` / `declined`).
+- Wired `ScreeningResultProcessor` into `BolnaSyncService._apply_execution` on completed executions and added `GET /api/candidates/{candidate_id}/screening-sessions` and `POST /api/screening-sessions/{session_id}/process-results` in `backend/app/screenings/routes.py`.
+- Extended the React + Material UI frontend (`frontend/src/api.js`, `frontend/src/components/CandidateIntakeForm.jsx`, `frontend/src/components/ScreeningWorkspace.jsx`, `frontend/src/App.jsx`) with candidate search, candidate selection, screening session creation, question snapshot inspection, Bolna call initiation/sync controls, call status/duration display, transcript & summary viewer, extracted answers with provenance chips, missing-question indicators, and advisory evaluation display.
+
+### Validation
+- Backend isolated suite (`pytest -q -m "not postgres"`): **173 passed** (including `tests/test_screening_results_processing.py`).
+- Frontend production build (`npm run build`): **passed** (`vite build`).
+- No real Bolna/Retell API calls, live calls, credentials, or dev/prod DB migrations were executed.
+
+## Bolna Developer API Agent Creation Integration - 2026-11-28
+**Status:** Implemented (offline-tested; `BOLNA_CALLS_ENABLED` remains `false`).
+
+### Implemented
+- Added `backend/app/calls/bolna_agent.py` implementing the official Bolna `POST https://api.bolna.ai/v2/agent` and `GET https://api.bolna.ai/v2/agent/{agent_id}` client (`BolnaAgentClient`), typed `BolnaAgentCreateConfig` schemas (name, welcome message, HR recruitment system prompt with `user_data` placeholders, LLM, transcriber/languages, synthesizer, telephony, task behavior, optional webhook, call summary), and non-secret local metadata persistence (`BolnaAgentStateStore` at `data/bolna_agent_state.json`).
+- Added `GET /api/bolna/agent`, `POST /api/bolna/agent` (with duplicate guard), and `GET /api/bolna/agent/remote` in `backend/app/calls/bolna_routes.py`; `get_enabled_bolna_adapter` also resolves `agent_id` from `BOLNA_AGENT_ID` or `BolnaAgentStateStore`.
+- Added `frontend/src/components/BolnaAgentPanel.jsx` and wired it into `frontend/src/App.jsx` so recruiters/operators can view agent configuration status and create the Bolna agent without exposing `BOLNA_API_KEY` to the browser.
+
+### How to Create & Verify
+1. Set `BOLNA_API_KEY` in root `.env` (keep `BOLNA_CALLS_ENABLED=false` until live calling is approved) and restart the backend.
+2. Open the UI (`http://127.0.0.1:5173`), expand **Configure Bolna Agent**, review fields, and click **Create Bolna Agent** (or `POST /api/bolna/agent`).
+3. Verify locally via `GET /api/bolna/agent` or remotely via `GET /api/bolna/agent/remote` (or in the Bolna dashboard).
+
+### Limitations & Safety
+- No database migration was needed; non-secret agent metadata is stored in `data/bolna_agent_state.json`.
+- Custom post-call Dispositions API extraction templates and India telephony carrier/KYC verification are not auto-provisioned by `POST /v2/agent` and remain subject to Bolna account/India-route verification.
+- No real Bolna agent was created and no calls were made during implementation.
