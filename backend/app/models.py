@@ -60,13 +60,6 @@ class Call(Base):
     __table_args__ = (
         UniqueConstraint("idempotency_key", name="uq_calls_idempotency_key"),
         UniqueConstraint("provider", "provider_call_id", name="uq_calls_provider_call_id"),
-        Index(
-            "uq_calls_one_bolna_per_candidate",
-            "candidate_id",
-            unique=True,
-            sqlite_where=text("provider = 'bolna'"),
-            postgresql_where=text("provider = 'bolna'"),
-        ),
         CheckConstraint(f"status IN ({_status_sql})", name="ck_calls_status"),
     )
 

@@ -162,13 +162,6 @@ class CallLifecycleService:
                         return linked, False
                     raise IdempotencyConflict("The screening session already has a call from another provider.")
 
-        if screening_session_id is not None and self.provider.name == "bolna":
-            previous_application_call = self.db.scalar(
-                select(Call).where(Call.candidate_id == candidate_id, Call.provider == "bolna")
-            )
-            if previous_application_call is not None:
-                raise IdempotencyConflict("A Bolna call already exists for this candidate application.")
-
         unresolved = self.db.scalar(
             select(Call.id).where(
                 Call.candidate_id == candidate_id,
@@ -199,12 +192,6 @@ class CallLifecycleService:
                 if raced_call.candidate_id != candidate_id or raced_call.provider != self.provider.name:
                     raise IdempotencyConflict("This idempotency key was already used for another call request.") from exc
                 return raced_call, False
-            if screening_session_id is not None and self.provider.name == "bolna":
-                raced_application_call = self.db.scalar(
-                    select(Call).where(Call.candidate_id == candidate_id, Call.provider == "bolna")
-                )
-                if raced_application_call is not None:
-                    raise IdempotencyConflict("A Bolna call already exists for this candidate application.") from exc
             raise CallStorageError("Could not create call record.") from exc
         except SQLAlchemyError as exc:
             self.db.rollback()

@@ -136,23 +136,13 @@ def test_postgres_migrations_and_concurrent_duplicate_protection(monkeypatch):
                 "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'ck_calls_status'"
             ))
             assert "finalizing" in call_check
-            index_meta = connection.execute(text(
-                "SELECT i.indisunique, pg_get_expr(i.indpred, i.indrelid) AS predicate, "
-                "array_agg(a.attname ORDER BY k.ord) AS columns "
-                "FROM pg_index i "
+            index_count = connection.execute(text(
+                "SELECT count(*) FROM pg_index i "
                 "JOIN pg_class idx ON idx.oid = i.indexrelid "
                 "JOIN pg_namespace ns ON ns.oid = idx.relnamespace "
-                "JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true "
-                "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
-                "WHERE ns.nspname = 'public' AND idx.relname = 'uq_calls_one_bolna_per_candidate' "
-                "GROUP BY i.indisunique, i.indpred, i.indrelid"
-            )).mappings().one()
-            assert index_meta["indisunique"] is True
-            assert list(index_meta["columns"]) == ["candidate_id"]
-            normalized_predicate = " ".join(
-                (index_meta["predicate"] or "").replace("::text", "").replace("(", "").replace(")", "").lower().split()
-            )
-            assert normalized_predicate == "provider = 'bolna'"
+                "WHERE ns.nspname = 'public' AND idx.relname = 'uq_calls_one_bolna_per_candidate'"
+            )).scalar_one()
+            assert index_count == 0
 
         with TestClient(app) as client:
             # Existing candidate-level uniqueness race remains protected.
@@ -258,15 +248,13 @@ def test_postgres_migrations_and_concurrent_duplicate_protection(monkeypatch):
                 assert same_session_statuses.count(200) == 3
                 assert len(provider_creations) == 1
 
-                # Four distinct sessions for the same application race past
-                # application checks; PostgreSQL's partial unique index wins.
+                # Four distinct sessions for the same candidate each create their own Bolna call.
                 different_candidate, different_sessions = create_candidate_and_sessions(
                     "Concurrent Different Sessions", 4
                 )
                 different_session_statuses = concurrently_start(different_candidate, different_sessions)
-                assert different_session_statuses.count(201) == 1
-                assert different_session_statuses.count(409) == 3
-                assert len(provider_creations) == 2
+                assert different_session_statuses.count(201) == 4
+                assert len(provider_creations) == 5
 
                 with sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)() as db:
                     assert db.scalar(text(
@@ -274,10 +262,10 @@ def test_postgres_migrations_and_concurrent_duplicate_protection(monkeypatch):
                     ), {"candidate_id": UUID(same_candidate)}) == 1
                     assert db.scalar(text(
                         "SELECT count(*) FROM calls WHERE provider = 'bolna' AND candidate_id = :candidate_id"
-                    ), {"candidate_id": UUID(different_candidate)}) == 1
+                    ), {"candidate_id": UUID(different_candidate)}) == 4
                     assert db.scalar(text(
                         "SELECT count(*) FROM screening_sessions WHERE candidate_id = :candidate_id AND call_id IS NOT NULL"
-                    ), {"candidate_id": UUID(different_candidate)}) == 1
+                    ), {"candidate_id": UUID(different_candidate)}) == 4
 
                 # Two explicit syncs race on one original execution. They can
                 # only GET; the final persisted state must not regress.

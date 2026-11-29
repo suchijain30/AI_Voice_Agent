@@ -35,6 +35,8 @@ def test_bolna_screening_call_replay_sync_and_result_persistence(client):
     assert session_response.status_code == 201
     session_id = session_response.json()["id"]
     queued = {"execution_id": EXECUTION_ID, "status": "queued"}
+    queued_second = {"execution_id": "223e4567-e89b-42d3-a456-426614174000", "status": "queued"}
+    post_responses = [queued, queued_second]
     executions = [
         {"status": "call-disconnected"},
         {"status": "completed", "transcript": "Synthetic response.",
@@ -44,7 +46,10 @@ def test_bolna_screening_call_replay_sync_and_result_persistence(client):
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(200, json=queued if request.method == "POST" else executions.pop(0))
+        return httpx.Response(
+            200,
+            json=post_responses.pop(0) if request.method == "POST" else executions.pop(0),
+        )
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
     adapter = BolnaAdapter(api_key=SecretStr("offline-secret"), agent_id="agent-test", enabled=True, client=http)
@@ -77,12 +82,21 @@ def test_bolna_screening_call_replay_sync_and_result_persistence(client):
 
         second_session = client.post("/api/screening-sessions", json={"candidate_id": candidate["id"]})
         assert second_session.status_code == 201
+        second_session_id = second_session.json()["id"]
         second_call = client.post(
-            f"/api/screening-sessions/{second_session.json()['id']}/bolna-call"
+            f"/api/screening-sessions/{second_session_id}/bolna-call"
         )
-        assert second_call.status_code == 409
-        assert "already exists for this candidate application" in second_call.json()["detail"]
-        assert len([request for request in requests if request.method == "POST"]) == 1
+        assert second_call.status_code == 201
+        second_call_id = second_call.json()["id"]
+        assert second_call_id != call_id
+        assert len([request for request in requests if request.method == "POST"]) == 2
+
+        second_replay = client.post(
+            f"/api/screening-sessions/{second_session_id}/bolna-call"
+        )
+        assert second_replay.status_code == 200
+        assert second_replay.json()["id"] == second_call_id
+        assert len([request for request in requests if request.method == "POST"]) == 2
 
     finally:
         adapter.close()
@@ -95,14 +109,69 @@ def test_bolna_screening_call_replay_sync_and_result_persistence(client):
     db = sessionmaker(bind=main_module.engine, autoflush=False, expire_on_commit=False)()
     try:
         screening = db.get(ScreeningSession, UUID(session_id))
+        second_screening = db.get(ScreeningSession, UUID(second_session_id))
         call = db.get(Call, UUID(call_id))
+        second_call_row = db.get(Call, UUID(second_call_id))
         assert screening.call_id == call.id
+        assert second_screening.call_id == second_call_row.id
+        assert call.idempotency_key == f"bolna-screening-{session_id}"
+        assert second_call_row.idempotency_key == f"bolna-screening-{second_session_id}"
         assert screening.provider_transcript == "Synthetic response."
         assert screening.provider_summary == "Synthetic summary."
         assert screening.provider_extracted_data == {"notice_period": "30 days"}
         assert screening.provider_call_duration_seconds == 75
     finally:
         db.close()
+
+
+def test_migration_0008_upgrade_and_downgrade_on_isolated_sqlite(tmp_path, monkeypatch):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, text
+
+    db_path = tmp_path / "migration_0008.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE calls (id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, provider TEXT NOT NULL)"
+        ))
+        conn.execute(text(
+            "CREATE UNIQUE INDEX uq_calls_one_bolna_per_candidate ON calls (candidate_id) WHERE provider = 'bolna'"
+        ))
+
+    command.stamp(cfg, "0007_bolna_finalization")
+    with engine.connect() as conn:
+        indexes_before = {
+            row[0]
+            for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='calls'"))
+        }
+        assert "uq_calls_one_bolna_per_candidate" in indexes_before
+
+    command.upgrade(cfg, "0008_allow_multi_bolna_calls")
+    with engine.connect() as conn:
+        indexes_after = {
+            row[0]
+            for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='calls'"))
+        }
+        assert "uq_calls_one_bolna_per_candidate" not in indexes_after
+
+    command.downgrade(cfg, "0007_bolna_finalization")
+    with engine.connect() as conn:
+        indexes_restored = {
+            row[0]
+            for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='calls'"))
+        }
+        assert "uq_calls_one_bolna_per_candidate" in indexes_restored
+    engine.dispose()
 
 
 def test_disabled_bolna_configuration_rejects_adapter_activation():
